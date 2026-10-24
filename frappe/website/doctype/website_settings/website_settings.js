@@ -31,6 +31,7 @@ frappe.ui.form.on("Website Settings", {
 
 	onload_post_render: function (frm) {
 		frm.trigger("set_parent_label_options");
+		frm.trigger("set_parent_label_options_footer");
 	},
 
 	set_parent_label_options: function (frm) {
@@ -116,6 +117,14 @@ frappe.ui.form.on("Website Settings", {
 		let button_field = "edit_" + template_field + "_values";
 
 		if (!template || template === "Standard Navbar" || template === "Standard Footer") {
+			frm.toggle_display(button_field, false);
+			return;
+		}
+
+		// with_doc is a full fetch and needs READ; Website Manager holds only SELECT on
+		// Web Template, so without this every load raised a permission popup
+		// (PR-Foundry/framework#266). Without read the values cannot be edited anyway.
+		if (!frappe.model.can_read("Web Template")) {
 			frm.toggle_display(button_field, false);
 			return;
 		}

@@ -6,6 +6,16 @@ frappe.provide("frappe.search");
 
 frappe.ui.toolbar.Toolbar = class {
 	constructor() {
+		let current_announcement = frappe.boot.navbar_settings.announcement_widget;
+
+		if (
+			current_announcement &&
+			current_announcement != localStorage.getItem("announcement_widget")
+		) {
+			localStorage.removeItem("dismissed_announcement_widget");
+			localStorage.setItem("announcement_widget", current_announcement);
+		}
+
 		if (
 			frappe.boot.read_only ||
 			frappe.boot.user.impersonated_by ||
@@ -39,6 +49,12 @@ frappe.ui.toolbar.Toolbar = class {
 	}
 
 	setup_help() {
+		// Global Search (⌘G / Ctrl+G) is independent of the help/notifications UI,
+		// so its dialog is initialised before the early-return that skips help setup.
+		this.search = new frappe.search.SearchDialog();
+		frappe.provide("frappe.searchdialog");
+		frappe.searchdialog.search = this.search;
+
 		if (!frappe.boot.desk_settings.notifications) {
 			// hide the help section
 			$(".navbar .vertical-bar").removeClass("d-sm-block");
@@ -47,10 +63,6 @@ frappe.ui.toolbar.Toolbar = class {
 		}
 		frappe.provide("frappe.help");
 		frappe.help.show_results = show_results;
-
-		this.search = new frappe.search.SearchDialog();
-		frappe.provide("frappe.searchdialog");
-		frappe.searchdialog.search = this.search;
 
 		$(".dropdown-help .dropdown-toggle").on("click", function () {
 			$(".dropdown-help input").focus();
@@ -157,12 +169,6 @@ frappe.ui.toolbar.Toolbar = class {
 		let current_announcement = frappe.boot.navbar_settings.announcement_widget;
 
 		if (!current_announcement) return;
-
-		// If an unseen announcement is added, overlook dismiss flag
-		if (current_announcement != localStorage.getItem("announcement_widget")) {
-			localStorage.removeItem("dismissed_announcement_widget");
-			localStorage.setItem("announcement_widget", current_announcement);
-		}
 
 		// When an announcement is closed, add dismiss flag
 		if (!localStorage.getItem("dismissed_announcement_widget")) {

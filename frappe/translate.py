@@ -18,6 +18,7 @@ from contextlib import contextmanager, suppress
 from csv import reader, writer
 
 import frappe
+from frappe.app_state import filter_out_disabled_doctypes
 from frappe.query_builder import DocType, Field
 from frappe.utils import cstr, get_bench_path, get_build_version, is_html, strip, strip_html_tags, unique
 from frappe.utils.caching import http_cache
@@ -643,23 +644,25 @@ def get_messages_from_file(path: str) -> list[tuple[str, str, str | None, int]]:
 
 def extract_messages_from_python_code(code: str) -> list[tuple[int, str, str | None]]:
 	"""Extracts translatable strings from Python code using babel."""
-	from babel.messages.extract import extract_python
+	from frappe.gettext.extractors.python import extract
 
 	messages = []
 
-	for message in extract_python(
+	for message in extract(
 		io.BytesIO(code.encode()),
 		keywords=["_", "_lt", "N_"],
 		comment_tags=(),
 		options={},
 	):
-		lineno, _func, args, _comments = message
+		lineno, func, args, _comments = message
 
-		if not args or not args[0]:
+		if func == "pgettext":
+			context, source_text = args
+		else:
+			context, source_text = None, args[0] if isinstance(args, tuple) else args
+
+		if not source_text:
 			continue
-
-		source_text = args[0] if isinstance(args, tuple) else args
-		context = args[1] if len(args) == 2 else None
 
 		messages.append((lineno, source_text, context))
 
@@ -972,7 +975,7 @@ def get_translated_doctypes():
 	custom_dts = frappe.get_all(
 		"Property Setter", {"property": "translated_doctype", "value": "1"}, pluck="doc_type"
 	)
-	return unique(dts + custom_dts)
+	return filter_out_disabled_doctypes(unique(dts + custom_dts))
 
 
 @contextmanager
@@ -986,6 +989,13 @@ def print_language(language: str):
 	    html = frappe.get_print(...)
 	```
 	"""
+	# a background job resolves its user's language on the first translation, which
+	# would undo the requested one mid-print — settle it before switching
+	job = getattr(frappe.local, "job", None)
+	if job is not None and not job.lang_resolved:
+		frappe.set_user_lang(job.user)
+		job.lang_resolved = True
+
 	if not language or language == frappe.local.lang:
 		# do nothing
 		yield
@@ -1001,12 +1011,12 @@ def print_language(language: str):
 	frappe.local.jenv_restricted = None
 	frappe.local.jenv_unrestricted = None
 
-	yield
-
-	# restore original values
-	frappe.local.lang = _lang
-	frappe.local.jenv_restricted = _jenv_restricted
-	frappe.local.jenv_unrestricted = _jenv_unrestricted
+	try:
+		yield
+	finally:
+		frappe.local.lang = _lang
+		frappe.local.jenv_restricted = _jenv_restricted
+		frappe.local.jenv_unrestricted = _jenv_unrestricted
 
 
 # Backward compatibility

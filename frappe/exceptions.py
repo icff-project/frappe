@@ -174,7 +174,7 @@ class EmptyTableError(ValidationError):
 
 
 class LinkExistsError(ValidationError):
-	pass
+	linked_with = None
 
 
 class InvalidEmailAddressError(ValidationError):
@@ -198,6 +198,10 @@ class UniqueValidationError(ValidationError):
 
 
 class AppNotInstalledError(ValidationError):
+	pass
+
+
+class AppDisabledError(AppNotInstalledError):
 	pass
 
 

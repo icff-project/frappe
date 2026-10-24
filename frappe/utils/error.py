@@ -4,6 +4,7 @@
 import functools
 import hashlib
 import inspect
+import os
 import re
 import sys
 import traceback as traceback_module
@@ -44,7 +45,6 @@ def log_error(
 ) -> "ErrorLog":
 	"""Log error to Error Log"""
 	from frappe.monitor import get_trace_id
-	from frappe.utils.sentry import capture_exception
 
 	# Parameter ALERT:
 	# the title and message may be swapped
@@ -85,13 +85,30 @@ def log_error(
 		fingerprint=fingerprint,
 	)
 
-	if frappe.flags.read_only or defer_insert:
-		error_log.deferred_insert()
-	else:
-		error_log.insert(ignore_permissions=True)
+	try:
+		if frappe.flags.read_only or defer_insert:
+			error_log.deferred_insert()
+		else:
+			error_log.insert(ignore_permissions=True)
+	except Exception:
+		# `log_error` must never raise. It is called from exception handlers throughout the
+		# framework -- `frappe.email.doctype.email_queue` calls it mid-send, `notification`
+		# calls it while dispatching -- so anything that escapes here turns a handled error
+		# into an unhandled one and aborts work that has nothing to do with logging.
+		#
+		# Narrowing this to contention was tried and reverted: it broke email sending, where
+		# a failed log write after a successful send stopped the remaining mails.
+		#
+		# The failure is not hidden. `exc_info=True` records the full traceback in the site's
+		# log file, which is the one sink that cannot itself be unavailable.
+		frappe.logger().error(f"Failed to write Error Log: {title}", exc_info=True)
+		return None
 
 	# Capture exception data if telemetry is enabled
-	capture_exception(message=f"{title}\n{traceback}")
+	if os.getenv("FRAPPE_SENTRY_DSN"):
+		from frappe.utils.sentry import capture_exception
+
+		capture_exception(message=f"{title}\n{traceback}")
 
 	return error_log
 

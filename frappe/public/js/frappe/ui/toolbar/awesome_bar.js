@@ -26,6 +26,9 @@ frappe.search.AwesomeBar = class AwesomeBar {
 			const input = search_modal.find("#navbar-search").get(0);
 			setTimeout(() => input.focus(), 10);
 		});
+		search_modal.on("hide.bs.modal", () => {
+			this._hook_search_seq = (this._hook_search_seq || 0) + 1;
+		});
 
 		let search_modal_body = `<div class="align-baseline flex p-2 relative navbar-modal-wrapper">
 			<input
@@ -134,7 +137,9 @@ frappe.search.AwesomeBar = class AwesomeBar {
 			item: function (item, term) {
 				const d = this.get_item(item.value);
 				let target = "#";
-				if (d.route) {
+				if (is_external_url(d.route) || is_in_app_path(d.route)) {
+					target = first_route(d.route);
+				} else if (d.route) {
 					target = frappe.router.make_url(
 						frappe.router.convert_from_standard_route(
 							frappe.router.get_route_from_arguments(
@@ -168,25 +173,12 @@ frappe.search.AwesomeBar = class AwesomeBar {
 		$input.on(
 			"input",
 			frappe.utils.debounce(function (e) {
-				var value = e.target.value;
-				var txt = value.trim().replace(/\s\s+/g, " ");
-				var last_space = txt.lastIndexOf(" ");
-				me.global_results = [];
+				var txt = e.target.value.trim().replace(/\s\s+/g, " ");
+				me._hook_search_seq = (me._hook_search_seq || 0) + 1;
 
-				me.options = [];
-
-				if (txt && txt.length > 1) {
-					if (last_space !== -1) {
-						me.set_specifics(txt.slice(0, last_space), txt.slice(last_space + 1));
-					}
-					me.add_defaults(txt);
-					me.options = me.options.concat(me.build_options(txt));
-					me.options = me.options.concat(me.global_results);
-				} else {
-					me.options = me.options.concat(
-						me.deduplicate(frappe.search.utils.get_recent_pages(txt || ""))
-					);
-					me.options = me.options.concat(frappe.search.utils.get_frequent_links());
+				let options = me.get_options(txt);
+				if (txt.length > 1 && frappe.boot.has_awesomebar_search) {
+					me.fetch_hook_results(txt, me._hook_search_seq);
 				}
 
 				// hide footer and remove spacing when there are no results
@@ -195,7 +187,6 @@ frappe.search.AwesomeBar = class AwesomeBar {
 					.find(".cool-awesomebar-modal-footer")
 					.toggleClass("hide", cint(me.options?.length) == 0);
 
-				let options = me.deduplicate(me.options);
 				awesomplete.options_with_desc = me.create_options_with_descriptions(options);
 				Awesomplete.prototype._itemCursor = 0;
 				awesomplete.list = options;
@@ -220,26 +211,7 @@ frappe.search.AwesomeBar = class AwesomeBar {
 
 		$input.on("awesomplete-select", function (e) {
 			var o = e.originalEvent;
-			var value = o.text.value;
-			var item = awesomplete.get_item(value);
-
-			if (item.route_options) {
-				frappe.route_options = item.route_options;
-			}
-
-			if (item.onclick) {
-				item.onclick(item.match);
-			} else {
-				let event = o.originalEvent;
-				if (event.ctrlKey || event.metaKey) {
-					frappe.open_in_new_tab = true;
-				}
-				if (item.route && item.route[0].startsWith("https://")) {
-					window.open(item.route[0], "_blank");
-					return;
-				}
-				frappe.set_route(item.route);
-			}
+			me.open_option(awesomplete.get_item(o.text.value), o.originalEvent);
 			$input.val("");
 			$input.trigger("blur");
 			search_modal.modal("hide");
@@ -255,6 +227,52 @@ frappe.search.AwesomeBar = class AwesomeBar {
 			}
 		});
 	}
+
+	// What the modal lists for `txt`, which has its spaces already squeezed, before any
+	// results from the `awesomebar_search` hook. The search page lists the same.
+	get_options(txt) {
+		const last_space = txt.lastIndexOf(" ");
+		this.global_results = [];
+		this.options = [];
+
+		if (txt.length > 1) {
+			if (last_space !== -1) {
+				this.set_specifics(txt.slice(0, last_space), txt.slice(last_space + 1));
+			}
+			this.add_defaults(txt);
+			this.options = this.options.concat(this.build_options(txt));
+			this.options = this.options.concat(this.global_results);
+		} else {
+			this.options = this.options.concat(
+				this.deduplicate(frappe.search.utils.get_recent_pages(txt))
+			);
+			this.options = this.options.concat(frappe.search.utils.get_frequent_links());
+		}
+
+		return this.deduplicate(this.options);
+	}
+
+	// Go where an option leads. `event` is the click or keypress that picked it.
+	open_option(item, event) {
+		if (item.route_options) {
+			frappe.route_options = item.route_options;
+		}
+
+		if (item.onclick) {
+			item.onclick(item.match);
+		} else if (is_external_url(item.route)) {
+			window.open(first_route(item.route), "_blank");
+		} else if (is_in_app_path(item.route)) {
+			navigate_in_app_path(first_route(item.route), event);
+		} else {
+			if (event.ctrlKey || event.metaKey) {
+				frappe.open_in_new_tab = true;
+			}
+			frappe.route_flags.jump = true;
+			frappe.set_route(item.route);
+		}
+	}
+
 	create_options_with_descriptions(options) {
 		let options_with_desc = {};
 		options.forEach((opt) => {
@@ -342,6 +360,32 @@ frappe.search.AwesomeBar = class AwesomeBar {
 
 	set_global_results(global_results, txt) {
 		this.global_results = this.global_results.concat(global_results);
+	}
+
+	// Results apps add through the `awesomebar_search` hook. Fetched, so they arrive late.
+	get_hook_results(txt) {
+		return frappe
+			.call({ method: "frappe.desk.search.awesomebar_search", args: { txt } })
+			.then((r) => r.message || []);
+	}
+
+	merge_hook_results(options, results) {
+		return this.deduplicate(options.concat(results)).sort((a, b) => b.index - a.index);
+	}
+
+	fetch_hook_results(txt, seq) {
+		this.get_hook_results(txt).then((results) => {
+			if (seq !== this._hook_search_seq || !results.length) return;
+			this.options = this.merge_hook_results(this.options, results);
+			$(this.awesomplete.ul).toggleClass("p-0 m-0", cint(this.options?.length) == 0);
+			this.search_modal
+				.find(".cool-awesomebar-modal-footer")
+				.toggleClass("hide", cint(this.options?.length) == 0);
+			this.awesomplete.options_with_desc = this.create_options_with_descriptions(
+				this.options
+			);
+			this.awesomplete.list = this.options;
+		});
 	}
 
 	make_global_search(txt) {
@@ -475,15 +519,7 @@ frappe.search.AwesomeBar = class AwesomeBar {
 	}
 
 	setup_correct_button(wrapper) {
-		let small_button = $(wrapper).find("#small-search-button");
-		let full_button = $(wrapper).find("#full-search-button");
-		if (frappe.is_mobile()) {
-			small_button.removeClass("hidden");
-			full_button.addClass("hidden");
-			return;
-		}
-		small_button.addClass("hidden");
-		full_button.removeClass("hidden");
+		$(wrapper).find("#full-search-button").toggleClass("hidden", frappe.is_mobile());
 	}
 	setup_page_change_event() {
 		const me = this;
@@ -496,3 +532,43 @@ frappe.search.AwesomeBar = class AwesomeBar {
 		});
 	}
 };
+
+function first_route(route) {
+	return Array.isArray(route) ? route[0] : route;
+}
+
+function is_external_url(route) {
+	const first = first_route(route);
+	return (
+		typeof first === "string" && (first.startsWith("https://") || first.startsWith("http://"))
+	);
+}
+
+function is_in_app_path(route) {
+	const first = first_route(route);
+	return typeof first === "string" && first.startsWith("/") && !first.startsWith("//");
+}
+
+function is_desk_path(path) {
+	const pathname = path.split(/[?#]/)[0];
+	return (
+		pathname === "/desk" ||
+		pathname.startsWith("/desk/") ||
+		pathname === "/app" ||
+		pathname.startsWith("/app/")
+	);
+}
+
+function navigate_in_app_path(path, event) {
+	if (is_desk_path(path)) {
+		if (event.ctrlKey || event.metaKey) {
+			frappe.open_in_new_tab = true;
+		}
+		frappe.route_flags.jump = true;
+		frappe.set_route(path);
+	} else if (event.ctrlKey || event.metaKey) {
+		window.open(path, "_blank");
+	} else {
+		window.location.href = path;
+	}
+}

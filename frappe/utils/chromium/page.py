@@ -4,12 +4,37 @@ import urllib
 
 import frappe
 from frappe.core.doctype.file.utils import find_file_by_url
+from frappe.storage.blob import served_type
+from frappe.storage.driver import get_driver
+from frappe.storage.serve import find_readable_blob
 from frappe.utils.pdf import get_host_url
 
 """
 CDP commands documentation can be found here.
 https://chromedevtools.github.io/devtools-protocol/
 """
+
+
+def read_blob_for_url(clean_path: str, fid: str | None = None) -> tuple[str, str] | None:
+	"""Return the base64 body and Content-Type of a ``files/`` or
+	``private/files/`` path whose bytes live in a blob the session user can
+	read, else None."""
+	if not clean_path.startswith(("files/", "private/files/")):
+		return None
+	if not (found := find_readable_blob("/" + clean_path, fid)):
+		return None
+	blob, filename = found
+	try:
+		with get_driver(blob.driver).read(blob.key, is_private=bool(blob.is_private)) as stream:
+			content = base64.b64encode(stream.read()).decode()
+	except FileNotFoundError:
+		return None
+	except Exception:
+		# any driver error (an S3 timeout) must fail only this request: raising
+		# here would stop the CDP message reader and with it the whole PDF
+		frappe.log_error(title="PDF Generator could not read a stored file")
+		return None
+	return content, served_type(filename, blob.mime_type)[0]
 
 
 def resolve_intercepted_public_path(clean_path: str, query_params: dict | None = None) -> tuple[str, bool]:
@@ -150,6 +175,7 @@ class Page:
 		self.get_frame_id_on_demand()
 		self.set_media_emulation("print")
 		self.set_cookies()
+		self.block_external_requests = False
 
 	# TODO: make send to return future and don't wait for it by default.
 	def send(self, method, params=None, return_future=False):
@@ -189,6 +215,7 @@ class Page:
 				"value": frappe.session.sid,
 				"domain": domain,
 				"sameSite": "Strict",
+				"httpOnly": True,
 			}
 			_result, error = self.send("Network.enable")
 			if error:
@@ -289,8 +316,30 @@ class Page:
 							message=f"Blocked access to: {clean_path} \nResolved Path to: {action_path}",
 						)
 						return
-					# action == "continue" (directory / missing / non-file inside the
-					# tree) falls through to Fetch.continueRequest below.
+					# action == "continue" (directory / missing / non-file inside the tree):
+					# try a stored blob first (upstream), else fall through to
+					# Fetch.continueRequest below (framework#88).
+					elif stored := read_blob_for_url(clean_path, query_params.get("fid", [None])[0]):
+						# not on disk: a blob on another driver, or a v1 file relocated into a blob
+						content, content_type = stored
+						self.session.send(
+							"Fetch.fulfillRequest",
+							{
+								"requestId": data["request_id"],
+								"responseCode": 200,
+								"responseHeaders": [{"name": "Content-Type", "value": content_type}],
+								"body": content,
+							},
+							return_future=True,
+						)
+						return
+				elif self.block_external_requests:
+					self.session.send(
+						"Fetch.failRequest",
+						{"requestId": data["request_id"], "errorReason": "BlockedByClient"},
+						return_future=True,
+					)
+					return
 				self.session.send(
 					"Fetch.continueRequest",
 					{"requestId": data["request_id"]},
@@ -338,14 +387,15 @@ class Page:
 			# retry if error in 500ms for 3 times (just safe guard as i had few edge cases where it failed).
 			# waiting for network is still slower than this.
 			for _i in range(3):
-				print(f"Error evaluating expression: {error}. Retrying in 500ms")
 				time.sleep(0.5)
 				result, error = self.send(
 					"Runtime.evaluate", {"expression": expression, "awaitPromise": await_promise}
 				)
 				if not error:
 					break
-			raise RuntimeError(f"Error evaluating expression: {error}")
+			if error:
+				self.send("Runtime.disable")
+				raise RuntimeError(f"Error evaluating expression: {error}")
 
 		self.send("Runtime.disable")
 		return result
@@ -508,35 +558,46 @@ class Page:
 		return self.get_pdf_from_stream(result["stream"], raw)
 
 	def get_pdf_stream_id(self):
-		# wait for task to complete
+		# wait for the send task to complete; its result is the response future
 		self.session.wait_for_event(self.wait_for_pdf)
-		# wait for event to complete
-		task = self.wait_for_pdf.result()
-		future = task.result()
-		# framework#90 — guard a CDP error / no-result future instead of a bare
-		# future["result"]["stream"] KeyError that crashes the whole render.
-		return _extract_stream_id(future)
+		response_future = self.wait_for_pdf.result()
+		# the task resolves when the command is *sent*, so also wait for the
+		# Page.printToPDF response before reading the stream handle
+		self.session.wait_for_event(response_future, timeout=30)
+		if not response_future.done() or response_future.cancelled():
+			raise RuntimeError("Timed out waiting for the Page.printToPDF response")
+		response = response_future.result()
+		# PR-Foundry/framework#90 — upstream reads response["result"]["stream"] bare, which
+		# crashes the WHOLE render with an undiagnosable KeyError when the async future
+		# resolves with a CDP *error* instead of a stream (a zero-height header page, a
+		# hiccup under concurrent renders). Route it through the guard so browser.py can
+		# catch a ValueError and fall back to the sync render. Re-verify after any sync.
+		return _extract_stream_id(response)
 
 	def get_pdf_from_stream(self, stream_id, raw=False):
 		from io import BytesIO
 
 		from pypdf import PdfReader
 
-		pdf_data = b""
+		chunks = []
 		offset = 0
 		while True:
-			chunk_result, error = self.send("IO.read", {"handle": stream_id, "offset": offset, "size": 4096})
+			chunk_result, error = self.send(
+				"IO.read", {"handle": stream_id, "offset": offset, "size": 1024 * 1024}
+			)
 			if error:
 				raise RuntimeError(f"Error reading PDF chunk: {error}")
 			chunk_data = chunk_result["data"]
 			# we don't use base64Encode option but added check anyway as it is one of the valid options.
 			if chunk_result.get("base64Encoded", False):
 				chunk_data = base64.b64decode(chunk_data)
-			pdf_data += chunk_data
+			chunks.append(chunk_data)
 			offset += len(chunk_data)
 			if chunk_result.get("eof", False):
 				break
 
+		pdf_data = b"".join(chunks)
+		chunks.clear()
 		_result, error = self.send("IO.close", {"handle": stream_id})
 		if error:
 			raise RuntimeError(f"Error closing PDF stream: {error}")

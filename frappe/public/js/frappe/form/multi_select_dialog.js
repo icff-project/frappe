@@ -86,9 +86,8 @@ frappe.ui.form.MultiSelectDialog = class MultiSelectDialog {
 			size: this.size,
 			primary_action_label: this.primary_action_label || __("Get Items"),
 			secondary_action_label: __("Make {0}", [__(this.doctype)]),
-			primary_action: () => {
+			primary_action: (data_values) => {
 				let filters_data = this.get_custom_filters();
-				const data_values = cur_dialog.get_values(); // to pass values of data fields
 				const filtered_children = this.get_selected_child_names();
 				const selected_documents = [
 					...this.get_checked_values(),
@@ -661,9 +660,8 @@ frappe.ui.form.MultiSelectDialog = class MultiSelectDialog {
 
 	async add_parent_filters(filters) {
 		const parent_names = await this.get_filtered_parents_for_child_search();
-		if (parent_names.length) {
-			filters.push(["parent", "in", parent_names]);
-		}
+		// empty list must match nothing, else child search leaks every parent's rows
+		filters.push(["parent", "in", parent_names]);
 	}
 
 	add_custom_child_filters(filters) {

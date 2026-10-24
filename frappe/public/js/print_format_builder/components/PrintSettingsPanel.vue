@@ -1,122 +1,242 @@
 <template>
 	<div class="pfb-settings">
-		<div class="form-group">
-			<label class="control-label">{{ __("Style Preset") }}</label>
-			<div class="pfb-preset-row">
+		<InspectorSection :label="__('Typography')">
+			<InspectorRow :label="__('Font')">
+				<Autocomplete
+					:options="font_options"
+					:model-value="print_format.font || ''"
+					:placeholder="__('Default')"
+					@select="(o) => (print_format.font = o.value)"
+				/>
+			</InspectorRow>
+			<InspectorRow :label="__('Font size')">
+				<input
+					type="number"
+					class="form-control form-control-sm pfb-insp-input"
+					placeholder="14"
+					:value="print_format.font_size"
+					@change="(e) => (print_format.font_size = parseFloat(e.target.value) || 14)"
+				/>
+			</InspectorRow>
+		</InspectorSection>
+
+		<InspectorSection :label="__('Style')">
+			<InspectorRow v-for="c in color_settings" :key="c.fieldname" :label="c.label">
+				<ColorInput
+					:fieldname="c.fieldname"
+					:model-value="print_format[c.fieldname] || ''"
+					:placeholder="__('Default')"
+					@update:model-value="(v) => (print_format[c.fieldname] = v || null)"
+				/>
+			</InspectorRow>
+			<ToggleRow
+				:label="__('Colon after labels')"
+				:model-value="!!print_format.show_label_colon"
+				@update:model-value="(v) => (print_format.show_label_colon = v ? 1 : 0)"
+			/>
+		</InspectorSection>
+
+		<InspectorSection :label="__('Page')">
+			<InspectorRow :label="__('Paper size')">
 				<select
-					class="form-control form-control-sm"
-					:value="active_preset"
-					@change="apply_preset($event.target.value)"
+					class="form-control form-control-sm pfb-insp-select"
+					:value="layout.page?.size || ''"
+					@change="set_page('size', $event.target.value)"
 				>
-					<option value="">{{ __("Choose a preset…") }}</option>
-					<option v-for="p in store.style_presets.value" :key="p.name" :value="p.name">
-						{{ p.name }}
+					<option v-for="p in paper_sizes" :key="p.value" :value="p.value">
+						{{ p.label }}
 					</option>
 				</select>
-				<button
-					class="es-button"
-					data-size="sm"
-					data-variant="ghost"
-					data-icon-button="true"
-					:title="__('Save current style as a preset')"
-					@click="save_preset"
-					v-html="frappe.utils.icon('save', 'sm')"
-				></button>
-				<button
-					v-if="active_preset"
-					class="es-button"
-					data-size="sm"
-					data-variant="ghost"
-					data-theme="red"
-					data-icon-button="true"
-					:title="__('Delete preset')"
-					@click="delete_preset"
-					v-html="frappe.utils.icon('trash', 'sm')"
-				></button>
-			</div>
-		</div>
+			</InspectorRow>
+			<InspectorRow :label="__('Orientation')">
+				<select
+					class="form-control form-control-sm pfb-insp-select"
+					:value="layout.page?.orientation || 'Portrait'"
+					@change="set_page('orientation', $event.target.value)"
+				>
+					<option value="Portrait">{{ __("Portrait") }}</option>
+					<option value="Landscape">{{ __("Landscape") }}</option>
+				</select>
+			</InspectorRow>
+		</InspectorSection>
 
-		<div class="form-group">
-			<label class="control-label">{{ __("Google Font") }}</label>
-			<Autocomplete
-				:options="font_options"
-				:model-value="print_format.font || ''"
-				:placeholder="__('Default')"
-				@select="(o) => (print_format.font = o.value)"
+		<InspectorSection :label="__('Spacing (mm)')">
+			<SpacingRow
+				:label="__('Margins')"
+				:model-value="page_margins"
+				@update:model-value="set_margins"
 			/>
-		</div>
-		<div class="form-group">
-			<label class="control-label">{{ __("Font Size (pt)") }}</label>
-			<input
-				type="number"
-				class="form-control form-control-sm"
-				placeholder="12, 13, 14"
-				:value="print_format.font_size"
-				@change="(e) => (print_format.font_size = parseFloat(e.target.value))"
+		</InspectorSection>
+
+		<InspectorSection :label="__('Page background')">
+			<ImageUploadControl
+				:model-value="layout.background?.image || ''"
+				@update:model-value="set_background_image"
 			/>
-		</div>
-		<div class="form-group" v-for="c in color_settings" :key="c.fieldname">
-			<label class="control-label">{{ c.label }}</label>
-			<div :ref="(el) => (color_hosts[c.fieldname] = el)"></div>
-		</div>
+			<SliderRow
+				v-if="layout.background?.image"
+				:label="__('Opacity')"
+				:min="0"
+				:max="100"
+				:model-value="layout.background.opacity ?? 100"
+				@update:model-value="(v) => (layout.background.opacity = v)"
+			>
+				<span class="pfb-insp-hint text-muted"
+					>{{ layout.background.opacity ?? 100 }}%</span
+				>
+			</SliderRow>
+		</InspectorSection>
 
-		<div class="form-group">
-			<label class="control-label">{{ __("Page Margins (mm)") }}</label>
-			<div class="pfb-margin-grid">
-				<div class="pfb-margin-cell" v-for="df in margins" :key="df.fieldname">
-					<label class="pfb-margin-label control-label">{{ df.label }}</label>
-					<input
-						type="number"
-						class="form-control form-control-sm"
-						:value="print_format[df.fieldname]"
-						min="0"
-						@change="(e) => update_margin(df.fieldname, e.target.value)"
-					/>
-				</div>
-			</div>
-		</div>
-
-		<div class="form-group">
-			<label class="pfb-insp-check">
-				<input
-					type="checkbox"
-					:checked="!!print_format.show_label_colon"
-					@change="(e) => (print_format.show_label_colon = e.target.checked ? 1 : 0)"
+		<InspectorSection :label="__('Document')">
+			<InspectorRow :label="__('PDF renderer')">
+				<template #label>
+					<span class="pfb-label-with-hint">
+						{{ __("PDF renderer") }}
+						<span
+							v-if="renderer_hint"
+							ref="hint_icon"
+							class="pfb-hint-icon"
+							v-html="frappe.utils.icon('info', 'xs')"
+						></span>
+					</span>
+				</template>
+				<select
+					class="form-control form-control-sm pfb-insp-select"
+					:value="renderer"
+					@change="set_renderer($event.target.value)"
+				>
+					<option value="chrome" :disabled="has_typst_block">
+						{{ __("Chromium") }}
+					</option>
+					<option value="Typst" :disabled="typst_blockers.length > 0">
+						{{ __("Typst (fast)") }}
+					</option>
+				</select>
+			</InspectorRow>
+			<InspectorRow :label="__('Letter head')">
+				<DeskControl
+					:df="letterhead_df"
+					:model-value="letterhead?.name || ''"
+					@update:model-value="set_letterhead"
 				/>
-				{{ __("Show colon after labels") }}
-			</label>
-		</div>
+			</InspectorRow>
+			<InspectorRow :label="__('Page numbers')">
+				<select
+					class="form-control form-control-sm pfb-insp-select"
+					v-model="print_format.page_number"
+				>
+					<option v-for="p in page_number_positions" :value="p.value">
+						{{ p.label }}
+					</option>
+				</select>
+			</InspectorRow>
+		</InspectorSection>
 
-		<div class="form-group">
-			<label class="control-label">{{ __("Page Number") }}</label>
-			<select class="form-control form-control-sm" v-model="print_format.page_number">
-				<option v-for="p in page_number_positions" :value="p.value">{{ p.label }}</option>
-			</select>
-		</div>
+		<InspectorSection :label="__('Custom CSS')" :init-open="false">
+			<textarea
+				class="form-control form-control-sm pfb-css-input"
+				:placeholder="__('.print-format p { margin: 0; }')"
+				spellcheck="false"
+				rows="8"
+				:value="print_format.css || ''"
+				@input="(e) => (print_format.css = e.target.value)"
+			></textarea>
+		</InspectorSection>
 	</div>
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onMounted, ref, watch } from "vue";
+import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import Autocomplete from "../../vue-components/Autocomplete.vue";
-import { mountColorControl } from "./inspector/useColorControl";
-import { useStore } from "../stores";
+import ToggleRow from "./inspector/ToggleRow.vue";
+import InspectorRow from "./inspector/InspectorRow.vue";
+import SpacingRow from "./inspector/SpacingRow.vue";
+import InspectorSection from "./inspector/InspectorSection.vue";
+import ColorInput from "./inspector/ColorInput.vue";
+import DeskControl from "./DeskControl.vue";
+import ImageUploadControl from "./inspector/ImageUploadControl.vue";
+import SliderRow from "./inspector/SliderRow.vue";
 
 let store = inject("$store");
-let { print_format } = useStore();
+let { print_format, letterhead, layout } = store;
+let { typst_blockers, has_typst_block } = store;
 
 let google_fonts = ref([]);
+
+let renderer = computed(() =>
+	print_format.value?.pdf_generator === "Typst" ? "Typst" : "chrome"
+);
+let hint_icon = ref(null);
+let renderer_hint = computed(() => {
+	if (typst_blockers.value.length) {
+		const items = typst_blockers.value.map((b) => "• " + b);
+		return [__("Typst cannot render:"), ...items].join("\n");
+	}
+	if (has_typst_block.value) {
+		return __("Chromium unavailable: this format uses a Typst block.");
+	}
+	return renderer.value === "Typst" ? __("Experimental") : "";
+});
+let hint_tooltip = null;
+watch(
+	[hint_icon, renderer_hint],
+	([el, text]) => {
+		hint_tooltip?.destroy();
+		hint_tooltip = null;
+		if (!el || !text) return;
+		frappe.ui.tooltip(el, { text, text_align: "start" });
+		hint_tooltip = $(el).data("es-tooltip");
+	},
+	{ flush: "post" }
+);
+onUnmounted(() => hint_tooltip?.destroy());
+
+const paper_sizes = [
+	{ label: __("Default"), value: "" },
+	...["A4", "A5", "A3", "Letter", "Legal", "Tabloid"].map((s) => ({ label: s, value: s })),
+];
+
+function set_page(key, value) {
+	const page = { ...layout.value.page, [key]: value };
+	if (!page.size) delete page.size;
+	if (page.orientation !== "Landscape") delete page.orientation;
+	if (Object.keys(page).length) layout.value.page = page;
+	else delete layout.value.page;
+}
+
+function set_background_image(image) {
+	if (!image) {
+		delete layout.value.background;
+		return;
+	}
+	layout.value.background = { opacity: 100, ...layout.value.background, image };
+}
+
+function set_renderer(value) {
+	if (value !== "Typst" && has_typst_block.value) return;
+	print_format.value.pdf_generator = value === "Typst" ? "Typst" : "chrome";
+}
 let font_options = computed(() => [
 	{ label: __("Default"), value: "" },
 	...google_fonts.value.map((f) => ({ label: f, value: f })),
 ]);
 
-let margins = computed(() => [
-	{ label: __("Top"), fieldname: "margin_top" },
-	{ label: __("Bottom"), fieldname: "margin_bottom" },
-	{ label: __("Left", null, "alignment"), fieldname: "margin_left" },
-	{ label: __("Right", null, "alignment"), fieldname: "margin_right" },
-]);
+const MARGIN_FIELDS = {
+	top: "margin_top",
+	right: "margin_right",
+	bottom: "margin_bottom",
+	left: "margin_left",
+};
+let page_margins = computed(() =>
+	Object.fromEntries(
+		Object.entries(MARGIN_FIELDS).map(([side, f]) => [side, print_format.value[f] ?? 0])
+	)
+);
+function set_margins(sides) {
+	for (const [side, f] of Object.entries(MARGIN_FIELDS)) {
+		print_format.value[f] = Math.max(0, parseFloat(sides[side]) || 0);
+	}
+}
 
 let page_number_positions = computed(() => [
 	{ label: __("Hide"), value: "Hide" },
@@ -128,89 +248,23 @@ let page_number_positions = computed(() => [
 	{ label: __("Bottom Right"), value: "Bottom Right" },
 ]);
 
-function update_margin(fieldname, value) {
-	value = parseFloat(value);
-	if (value < 0) value = 0;
-	print_format.value[fieldname] = value;
-}
-
 // ── colors ─────────────────────────────────────────────────
 const color_settings = [
-	{ fieldname: "label_color", label: __("Label Color") },
-	{ fieldname: "value_color", label: __("Value Color") },
+	{ fieldname: "label_color", label: __("Label") },
+	{ fieldname: "value_color", label: __("Value") },
 ];
-let color_hosts = ref({});
-let color_controls = {};
-
-function mount_color_controls() {
-	for (const c of color_settings) {
-		const host = color_hosts.value[c.fieldname];
-		if (!host) continue;
-		color_controls[c.fieldname] = mountColorControl(host, {
-			value: print_format.value[c.fieldname] || "",
-			placeholder: c.label,
-			fieldname: c.fieldname,
-			onChange(value) {
-				const v = value || null;
-				if ((print_format.value[c.fieldname] ?? null) !== v) {
-					print_format.value[c.fieldname] = v;
-				}
-			},
-		});
-	}
-}
-
-// a preset rewrites the colours behind the widgets' backs
-watch(
-	() => color_settings.map((c) => print_format.value?.[c.fieldname]),
-	() => {
-		for (const c of color_settings) {
-			const ctrl = color_controls[c.fieldname];
-			if (!ctrl) continue;
-			const model = print_format.value?.[c.fieldname] || "";
-			if ((ctrl.get_value() || "") !== model) ctrl.set_value(model);
-		}
-	}
-);
-
-// ── style presets ──────────────────────────────────────────
-let active_preset = ref("");
-
-function apply_preset(name) {
-	active_preset.value = name;
-	if (name) store.apply_style_preset(name);
-}
-
-function save_preset() {
-	frappe.prompt(
-		{
-			label: __("Preset name"),
-			fieldname: "name",
-			fieldtype: "Data",
-			reqd: 1,
-			default: active_preset.value || "",
-		},
-		({ name }) => {
-			store.save_style_preset(name);
-			active_preset.value = name.trim();
-			frappe.show_alert({ message: __("Style preset saved"), indicator: "green" });
-		},
-		__("Save Style Preset"),
-		__("Save")
-	);
-}
-
-function delete_preset() {
-	const name = active_preset.value;
-	if (!name) return;
-	frappe.confirm(__("Delete the style preset '{0}'?", [name]), () => {
-		store.delete_style_preset(name);
-		active_preset.value = "";
-	});
+const letterhead_df = {
+	fieldname: "letter_head",
+	fieldtype: "Link",
+	options: "Letter Head",
+	placeholder: __("No letter head"),
+};
+function set_letterhead(name) {
+	if (name === (letterhead.value?.name || "")) return;
+	name ? store.change_letterhead(name) : store.remove_letterhead();
 }
 
 onMounted(() => {
-	nextTick(mount_color_controls);
 	let method = "frappe.printing.page.print_format_builder.print_format_builder.get_google_fonts";
 	frappe.call(method).then((r) => {
 		google_fonts.value = r.message || [];
@@ -222,41 +276,31 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.pfb-settings .form-group {
-	margin-bottom: 12px;
+.pfb-label-with-hint {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 }
 
-.pfb-settings .form-group:last-child {
-	margin-bottom: 0;
+.pfb-hint-icon {
+	display: inline-flex;
+	color: var(--ink-gray-6);
+}
+
+.pfb-settings :deep(.pfb-insp-row:not(.pfb-insp-row--toggle)) {
+	grid-template-columns: 104px 1fr;
 }
 
 .pfb-settings :deep(.frappe-control) {
 	margin-bottom: 0;
 }
 
-.pfb-preset-row {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-
-.pfb-preset-row select {
-	flex: 1;
-}
-
-.pfb-margin-grid {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 6px;
-}
-
-.pfb-margin-cell {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-}
-
-.pfb-margin-label {
-	font-size: var(--text-tiny);
+.pfb-css-input {
+	font-family: var(--font-family-monospace);
+	font-size: var(--text-xs);
+	line-height: 1.5;
+	resize: vertical;
+	min-height: 120px;
+	height: auto;
 }
 </style>
